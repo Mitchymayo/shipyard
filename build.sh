@@ -14,7 +14,7 @@ echo "→ checking naming rules…"
 swiftc src/Rules.swift verify/main.swift -o build/rules-check
 ./build/rules-check
 echo "→ checking the file list and undo on a scratch folder…"
-swiftc src/Rules.swift src/Extract.swift src/Yard.swift verify/yard/main.swift -framework AppKit -framework PDFKit -framework Vision -o build/yard-check
+swiftc src/Rules.swift src/Extract.swift src/Same.swift src/Yard.swift src/Notch.swift verify/yard/main.swift -framework AppKit -framework PDFKit -framework Vision -o build/yard-check
 ./build/yard-check
 
 echo "→ compiling…"
@@ -22,7 +22,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 swiftc -O -swift-version 5 \
-  src/Rules.swift src/Extract.swift src/Yard.swift src/Watcher.swift src/GlassPanel.swift src/main.swift \
+  src/Rules.swift src/Extract.swift src/Same.swift src/Yard.swift src/Notch.swift src/Watcher.swift src/GlassPanel.swift src/main.swift \
   -framework AppKit -framework PDFKit -framework Vision -framework ServiceManagement \
   -o "$BIN"
 

@@ -20,6 +20,7 @@ let yard = Yard(downloads: option("--downloads").map { URL(fileURLWithPath: $0) 
 
 func describe(_ p: Proposal) -> String {
     if let app = p.app { return "TRASH  \(p.file.lastPathComponent)  (\(app) is installed)" }
+    if let same = p.same { return "TRASH  \(p.file.lastPathComponent)  (same as \(same.lastPathComponent))" }
     return "MOVE   \(p.file.lastPathComponent)  ->  \(p.folder.map { $0.path + "/" } ?? "")\(p.name ?? "")"
 }
 
@@ -59,7 +60,8 @@ if arguments.contains("--scan") || arguments.contains("--accept-all") || argumen
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let panel = GlassPanel(width: 340)
-    private var proposals: [Proposal] = []
+    private var proposals: [Proposal] = [] { didSet { notch?.publish(proposals) } }
+    private var notch: Notch?
     private var watcher: Watcher?
     private var scanning = false
     private var scanAgain = false
@@ -76,6 +78,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePanel)
         yard.pruneHistory()
+        notch = Notch(folder: yard.stateFile.deletingLastPathComponent().appendingPathComponent("notch")) { [weak self] in
+            self?.answer($0) ?? Notch.Answer(ok: false, text: "Shipyard is closing.")
+        }
         watcher = Watcher(folder: yard.downloads) { [weak self] in self?.rescan() }
         // A slow second look, in case the folder watcher misses something or could not start.
         fallback = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in self?.rescan() }
@@ -192,6 +197,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let app = p.app {
                 lines.append("\(app) is already installed")
                 yes = "Move to Trash"
+            } else if let same = p.same {
+                lines.append("Same as \(same.lastPathComponent)")
+                let home = same.deletingLastPathComponent()
+                if home.standardizedFileURL != yard.downloads.standardizedFileURL {
+                    lines.append("Kept in: \(home.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))")
+                }
+                yes = "Move to Trash"
             } else {
                 lines.append("Rename to: \(p.name ?? "")")
                 if let folder = p.folder {
@@ -304,6 +316,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         attempt { try yard.accept(p) }
         settle(p)
     }
+
+    /// Carries out a click on Island's line under the notch. Problems go back there as text: an alert
+    /// here would come from an app the person was not using.
+    private func answer(_ request: Notch.Request) -> Notch.Answer {
+        defer { rescan() }
+        do {
+            switch request.action {
+            case "accept":
+                guard let p = proposals.first(where: { $0.key == request.key }) else {
+                    return Notch.Answer(ok: false, text: "That file is no longer waiting to be sorted.")
+                }
+                let to = try yard.accept(p)
+                proposals.removeAll { $0.key == p.key }
+                showCount()
+                if panel.isOpen { panel.reload() }
+                let done = p.same != nil ? "Moved to the Trash" : p.folder == nil ? "Renamed" : "Filed in \(to.deletingLastPathComponent().pathComponents.suffix(2).joined(separator: "/"))"
+                return Notch.Answer(ok: true, text: done, undo: to.path)
+            case "undo":
+                guard let move = yard.history.first(where: { $0.to == request.key }) else {
+                    return Notch.Answer(ok: false, text: "That can no longer be undone.")
+                }
+                try yard.undo(move)
+                return Notch.Answer(ok: true, text: "Back in Downloads")
+            default:
+                return Notch.Answer(ok: false, text: "Shipyard does not know that request.")
+            }
+        } catch { return Notch.Answer(ok: false, text: error.localizedDescription) }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { notch?.stop() }
 
     private func skip(_ p: Proposal) {
         yard.skip(p)

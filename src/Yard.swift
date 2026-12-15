@@ -1,14 +1,17 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// One thing Shipyard offers to do with a file in Downloads: move an installer to the
-/// Trash (`app` is set), or rename a document and perhaps move it to `folder`.
+/// One thing Shipyard offers to do with a file in Downloads: move an installer (`app` is set) or
+/// an extra copy (`same` is set) to the Trash, or rename a document and perhaps move it to `folder`.
 struct Proposal: Codable {
     let file: URL
     let key: String
     var app: String?
     var name: String?
     var folder: URL?
+    /// A file with exactly the same contents, which stays, and its key when they were compared.
+    var same: URL?
+    var sameKey: String?
 }
 
 /// Something in Downloads that Shipyard has no offer for.
@@ -43,6 +46,8 @@ final class Yard {
     /// What the rules made of each file already read, so a file is only read once. Holds
     /// the proposed name, never the file's text.
     private var known: [String: Naming?] = [:]
+    private var same = SameFiles()
+    private var sameFile: URL { stateFile.deletingLastPathComponent().appendingPathComponent("same-cache.json") }
     private var cacheFile: URL { stateFile.deletingLastPathComponent().appendingPathComponent("read-cache.json") }
     private let fm = FileManager.default
 
@@ -62,6 +67,9 @@ final class Yard {
         }
         if let data = try? Data(contentsOf: cacheFile), let cached = try? JSONDecoder().decode([String: Naming?].self, from: data) {
             known = cached
+        }
+        if let data = try? Data(contentsOf: sameFile), let cached = try? JSONDecoder().decode([String: String].self, from: data) {
+            same.digests = cached
         }
     }
 
@@ -122,7 +130,37 @@ final class Yard {
         }.sorted { $0.date > $1.date }.map(\.item)
     }
 
-    /// Every file in Downloads that Shipyard has an offer for. `settled` is false when a
+    /// Files Shipyard moved out of Downloads lately that are still where it put them, so a second
+    /// download of something already filed is noticed too.
+    private func filed() -> [SameFiles.File] {
+        history.filter { !$0.trashed }.compactMap { move in
+            let file = URL(fileURLWithPath: move.to)
+            guard file.deletingLastPathComponent().standardizedFileURL != downloads.standardizedFileURL,
+                  let v = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), v.isRegularFile == true,
+                  let key = Yard.key(for: file) else { return nil }
+            return SameFiles.File(url: file, key: key, size: v.fileSize ?? 0, arrived: .distantPast, filed: true)
+        }
+    }
+
+    /// Extra copies among the files that have finished arriving, by key.
+    private func extraCopies(in files: [URL], now: Date) -> [String: SameFiles.File] {
+        let arrived = files.compactMap { file -> SameFiles.File? in
+            guard !Yard.unfinished.contains(file.pathExtension.lowercased()),
+                  let v = try? file.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey, .creationDateKey]),
+                  v.isRegularFile == true, let modified = v.contentModificationDate, now.timeIntervalSince(modified) >= 4,
+                  let key = Yard.key(for: file) else { return nil }
+            return SameFiles.File(url: file, key: key, size: v.fileSize ?? 0, arrived: v.creationDate ?? modified)
+        }
+        let before = same.digests
+        let extras = same.extras(in: arrived + filed())
+        if same.digests != before, let data = try? JSONEncoder().encode(same.digests) {
+            try? fm.createDirectory(at: sameFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: sameFile, options: .atomic)
+        }
+        return extras
+    }
+
+    /// Every file in Downloads that Shipyard has an offer for, extra copies first. `settled` is false when a
     /// file was still being written, so the caller knows to look again shortly.
     func scan(now: Date = Date()) -> (proposals: [Proposal], settled: Bool) {
         let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey, .creationDateKey]
@@ -131,6 +169,8 @@ final class Yard {
         }
         let apps = installedApps
         var settled = true
+        let extras = extraCopies(in: files, now: now)
+        var copies: [Proposal] = []
         var out: [Proposal] = []
         var seen: Set<String> = []
         var learned = false
@@ -144,14 +184,18 @@ final class Yard {
             seen.insert(key)
             if skipped.contains(key) { continue }
 
-            if let app = Installers.installedApp(forInstaller: file.lastPathComponent, apps: Array(apps.keys)) {
-                // Only when the app was installed after this file arrived. An installer that
-                // is newer than the app is an update still waiting to be run.
-                if let installed = apps[app], installed > (v.creationDate ?? modified) {
-                    out.append(Proposal(file: file, key: key, app: app))
-                }
+            let app = Installers.installedApp(forInstaller: file.lastPathComponent, apps: Array(apps.keys))
+            // Only when the app was installed after this file arrived. An installer that
+            // is newer than the app is an update still waiting to be run.
+            if let app, let installed = apps[app], installed > (v.creationDate ?? modified) {
+                out.append(Proposal(file: file, key: key, app: app))
                 continue
             }
+            if let first = extras[key] {
+                copies.append(Proposal(file: file, key: key, same: first.url, sameKey: first.key))
+                continue
+            }
+            if app != nil { continue }
             guard Extract.canRead(file) else { continue }
             let naming: Naming?
             if let cached = known[key] { naming = cached } else {
@@ -172,7 +216,7 @@ final class Yard {
             try? fm.createDirectory(at: cacheFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: cacheFile, options: .atomic)
         }
-        return (out, settled)
+        return (copies + out, settled)
     }
 
     /// A path in `folder` that is free: "name.pdf", then "name 2.pdf", and so on.
@@ -197,10 +241,14 @@ final class Yard {
         guard Yard.key(for: p.file) == p.key else {
             throw ShipyardError("\(p.file.lastPathComponent) has changed since Shipyard read it. It will be read again.")
         }
+        // An extra copy only goes while the file it matches is still there, unchanged.
+        if let same = p.same, Yard.key(for: same) == nil || Yard.key(for: same) != p.sameKey {
+            throw ShipyardError("\(same.lastPathComponent) has been moved or changed, so \(p.file.lastPathComponent) stays. It will be checked again.")
+        }
         let size = (try? p.file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
         let to: URL
         var trashed = false
-        if p.app != nil {
+        if p.app != nil || p.same != nil {
             to = try moveToTrash(p.file)
             trashed = true
         } else {
