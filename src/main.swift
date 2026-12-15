@@ -70,11 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            let image = NSImage(systemSymbolName: "shippingbox", accessibilityDescription: "Shipyard")
-            image?.isTemplate = true
-            button.image = image
-            button.imagePosition = .imageLeading
-            if image == nil { button.title = "S" }
+            button.image = AppDelegate.icon(badge: 0)
+            button.imagePosition = .imageOnly
         }
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePanel)
@@ -96,8 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.scanFailed = result == nil
                 // A scan that failed keeps the last good list, so a crash never reads as "tidy".
                 if let result { self.proposals = result.proposals }
-                self.statusItem.button?.title = self.proposals.isEmpty ? "" : " \(self.proposals.count)"
-                self.statusItem.button?.setAccessibilityLabel("Shipyard, \(self.proposals.count) files to sort")
+                self.showCount()
                 if self.panel.isOpen { self.panel.reload() }
                 if self.scanAgain { self.scanAgain = false; self.rescan() }
                 else if result?.settled == false { self.watcher?.soon(5) }
@@ -124,6 +120,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return try? JSONDecoder().decode(Found.self, from: data)
     }
 
+    /// How many things are in Downloads right now: files and folders, not hidden ones.
+    private var itemsInDownloads: Int {
+        ((try? FileManager.default.contentsOfDirectory(at: yard.downloads, includingPropertiesForKeys: nil,
+                                                        options: [.skipsHiddenFiles])) ?? []).count
+    }
+
+    /// Puts the number of items in Downloads on the icon, so a growing pile is hard to miss.
+    private func showCount() {
+        let count = itemsInDownloads
+        statusItem.button?.image = AppDelegate.icon(badge: count)
+        statusItem.button?.setAccessibilityLabel("Shipyard, \(count) items in Downloads, \(proposals.count) to sort")
+    }
+
+    /// The box, with a small badge on its top right corner when there is something to count.
+    /// It is one flat shape with the number cut out of the badge, so macOS can tint it for a
+    /// light or dark menu bar like any other menu bar icon.
+    static func icon(badge: Int) -> NSImage {
+        let box = NSImage(systemSymbolName: "shippingbox", accessibilityDescription: "Shipyard")?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+        let text = badge > 99 ? "99+" : "\(badge)"
+        let font = NSFont.systemFont(ofSize: 9, weight: .bold)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let badgeWidth = max(12, ceil(textSize.width) + 6)
+        let boxSize = box?.size ?? NSSize(width: 18, height: 16)
+        let width = badge > 0 ? boxSize.width - 4 + badgeWidth : boxSize.width
+        let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { _ in
+            box?.draw(in: NSRect(x: 0, y: 1, width: boxSize.width, height: boxSize.height))
+            guard badge > 0, let context = NSGraphicsContext.current?.cgContext else { return true }
+            let pill = NSRect(x: width - badgeWidth, y: 8, width: badgeWidth, height: 12)
+            // A clear ring keeps the badge apart from the box behind it.
+            context.setBlendMode(.clear)
+            NSBezierPath(roundedRect: pill.insetBy(dx: -1.5, dy: -1.5), xRadius: 7.5, yRadius: 7.5).fill()
+            context.setBlendMode(.normal)
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
+            context.setBlendMode(.destinationOut)
+            (text as NSString).draw(at: NSPoint(x: pill.midX - textSize.width / 2, y: pill.midY - textSize.height / 2 + 0.5),
+                                    withAttributes: [.font: font, .foregroundColor: NSColor.black])
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     @objc private func togglePanel() {
         guard let button = statusItem.button else { return }
         panel.toggle(under: button) { [weak self] in self?.rows() ?? [] }
@@ -131,7 +171,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Everything the panel shows, read fresh each time it opens or reloads.
     private func rows() -> [GlassRow] {
-        var rows: [GlassRow] = [.header(proposals.isEmpty ? "Downloads is tidy" : "\(proposals.count) to sort in Downloads")]
+        let inFolder = itemsInDownloads == 1 ? "1 item in Downloads" : "\(itemsInDownloads) items in Downloads"
+        var rows: [GlassRow] = [.header(proposals.isEmpty ? inFolder : "\(inFolder), \(proposals.count) to sort")]
         if watcher == nil { rows.append(.note("Shipyard cannot see Downloads. Allow it in System Settings, Privacy.")) }
         if scanFailed { rows.append(.note("The last scan did not finish.")) }
 
@@ -218,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The offer leaves the list at once, so the panel shows the result without waiting for the next scan.
     private func settle(_ p: Proposal) {
         proposals.removeAll { $0.key == p.key }
-        statusItem.button?.title = proposals.isEmpty ? "" : " \(proposals.count)"
+        showCount()
         panel.reload()
     }
 

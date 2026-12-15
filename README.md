@@ -11,7 +11,7 @@ Written in Swift with AppKit. It builds with one shell script and does not need 
 - **One click each:** the menu lists every offer. Choose Rename and Move, Move to Trash, Skip or Show in Finder. A skipped file is not offered again unless it changes.
 - **Undo:** the last ten moves are in the menu. Undo puts the file back under its old name, including out of the Trash. If another file has taken that name since, it comes back as "name 2". A move leaves the list once its file is gone for good, for example after the Trash is emptied.
 - **Empty Trash:** one row in the panel empties the Trash through Finder. It asks first, because that cannot be undone. macOS asks once whether Shipyard may control Finder.
-- **Count in the menu bar:** the number next to the box icon is how many files are waiting.
+- **Badge on the icon:** a small number on the box icon is how many items are in Downloads, so a growing pile is hard to miss.
 
 Files it has no good offer for are left alone: videos, archives, pictures with no recognisable document in them, and documents with a clear name and no known kind.
 
