@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// One thing Shipyard offers to do with a file in Downloads: move an installer to the
 /// Trash (`app` is set), or rename a document and perhaps move it to `folder`.
@@ -8,6 +9,12 @@ struct Proposal: Codable {
     var app: String?
     var name: String?
     var folder: URL?
+}
+
+/// Something in Downloads that Shipyard has no offer for.
+struct Item {
+    let file: URL
+    let key: String
 }
 
 /// One finished move, kept so it can be put back.
@@ -90,9 +97,29 @@ final class Yard {
 
     /// Identifies one version of one file: its path, when it last changed and its size.
     static func key(for file: URL) -> String? {
+        // A URL remembers what it read before, which would hide that the file was replaced.
+        var file = file
+        file.removeAllCachedResourceValues()
         guard let v = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
               let modified = v.contentModificationDate else { return nil }
         return "\(file.path)|\(Int(modified.timeIntervalSince1970))|\(v.fileSize ?? 0)"
+    }
+
+    /// Endings browsers give a download that is still arriving.
+    private static let unfinished: Set<String> = ["crdownload", "download", "part", "partial", "tmp"]
+
+    /// Files and folders in Downloads that are not in `offers`, newest arrival first. Downloads
+    /// that are still arriving are left out, so one cannot be thrown away halfway.
+    func others(than offers: [Proposal]) -> [Item] {
+        let offered = Set(offers.map(\.file.lastPathComponent))
+        let files = (try? fm.contentsOfDirectory(at: downloads, includingPropertiesForKeys: [.addedToDirectoryDateKey, .contentModificationDateKey],
+                                                 options: [.skipsHiddenFiles])) ?? []
+        return files.compactMap { file -> (item: Item, date: Date)? in
+            guard !offered.contains(file.lastPathComponent), !Yard.unfinished.contains(file.pathExtension.lowercased()),
+                  let key = Yard.key(for: file) else { return nil }
+            let v = try? file.resourceValues(forKeys: [.addedToDirectoryDateKey, .contentModificationDateKey])
+            return (Item(file: file, key: key), v?.addedToDirectoryDate ?? v?.contentModificationDate ?? .distantPast)
+        }.sorted { $0.date > $1.date }.map(\.item)
     }
 
     /// Every file in Downloads that Shipyard has an offer for. `settled` is false when a
@@ -110,7 +137,7 @@ final class Yard {
         for file in files.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
             guard let v = try? file.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
             let ext = file.pathExtension.lowercased()
-            if ["crdownload", "download", "part", "partial", "tmp"].contains(ext) { settled = false; continue }
+            if Yard.unfinished.contains(ext) { settled = false; continue }
             let modified = v.contentModificationDate ?? now
             if now.timeIntervalSince(modified) < 4 { settled = false; continue }
             guard let key = Yard.key(for: file) else { continue }
@@ -174,10 +201,7 @@ final class Yard {
         let to: URL
         var trashed = false
         if p.app != nil {
-            var result: NSURL?
-            try fm.trashItem(at: p.file, resultingItemURL: &result)
-            guard let landed = result as URL? else { throw ShipyardError("The Trash did not report where the file went.") }
-            to = landed
+            to = try moveToTrash(p.file)
             trashed = true
         } else {
             let dir = p.folder ?? p.file.deletingLastPathComponent()
@@ -185,10 +209,72 @@ final class Yard {
             to = free(p.name ?? p.file.lastPathComponent, in: dir)
             try fm.moveItem(at: p.file, to: to)
         }
-        history.insert(Move(from: p.file.path, to: to.path, trashed: trashed, size: size), at: 0)
+        record(Move(from: p.file.path, to: to.path, trashed: trashed, size: size))
+        return to
+    }
+
+    /// Moves something Shipyard has no offer for to the Trash. Returns where it went.
+    @discardableResult
+    func trash(_ item: Item) throws -> URL {
+        try check(item)
+        let size = (try? item.file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        let to = try moveToTrash(item.file)
+        record(Move(from: item.file.path, to: to.path, trashed: true, size: size))
+        return to
+    }
+
+    /// Where a file goes when it is kept: by its kind, into the folder beside Documents. nil for
+    /// kinds with no clear home, such as archives, installers and folders.
+    func home(for item: Item) -> URL? {
+        let v = try? item.file.resourceValues(forKeys: [.contentTypeKey, .isRegularFileKey])
+        guard v?.isRegularFile == true, let type = v?.contentType else { return nil }
+        let base = documents.deletingLastPathComponent()
+        func isAny(_ kinds: [UTType]) -> Bool { kinds.contains { type.conforms(to: $0) } }
+        if isAny([.archive, .diskImage, .sourceCode, .executable]) { return nil }
+        if isAny([.movie, .video]) {
+            // macOS makes Movies; some people keep a Videos folder of their own and mean that one.
+            let videos = base.appendingPathComponent("Videos")
+            return fm.fileExists(atPath: videos.path) ? videos : base.appendingPathComponent("Movies")
+        }
+        if isAny([.audio]) { return base.appendingPathComponent("Music") }
+        if isAny([.image]) { return base.appendingPathComponent("Pictures") }
+        if isAny([.pdf, .text, .compositeContent, .spreadsheet, .presentation, .epub]) { return documents }
+        return nil
+    }
+
+    /// Keeps something Shipyard has no offer for: moves it, under its own name, to the folder for
+    /// its kind. Returns where it went.
+    @discardableResult
+    func keep(_ item: Item) throws -> URL {
+        try check(item)
+        guard let folder = home(for: item) else { throw ShipyardError("Shipyard does not know where \(item.file.lastPathComponent) belongs.") }
+        let size = (try? item.file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let to = free(item.file.lastPathComponent, in: folder)
+        try fm.moveItem(at: item.file, to: to)
+        record(Move(from: item.file.path, to: to.path, trashed: false, size: size))
+        return to
+    }
+
+    private func check(_ item: Item) throws {
+        guard fm.fileExists(atPath: item.file.path) else { throw ShipyardError("\(item.file.lastPathComponent) is no longer in Downloads.") }
+        // The panel may have been open while another file took this name.
+        guard Yard.key(for: item.file) == item.key else {
+            throw ShipyardError("\(item.file.lastPathComponent) has changed since the list was made. Look again before moving it.")
+        }
+    }
+
+    private func moveToTrash(_ file: URL) throws -> URL {
+        var result: NSURL?
+        try fm.trashItem(at: file, resultingItemURL: &result)
+        guard let landed = result as URL? else { throw ShipyardError("The Trash did not report where the file went.") }
+        return landed
+    }
+
+    private func record(_ move: Move) {
+        history.insert(move, at: 0)
         history = Array(history.prefix(20))
         save()
-        return to
     }
 
     /// Drops moves that can no longer be undone because the file is gone: deleted, moved

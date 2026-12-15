@@ -13,6 +13,9 @@ mkdir -p build
 echo "→ checking naming rules…"
 swiftc src/Rules.swift verify/main.swift -o build/rules-check
 ./build/rules-check
+echo "→ checking the file list and undo on a scratch folder…"
+swiftc src/Rules.swift src/Extract.swift src/Yard.swift verify/yard/main.swift -framework AppKit -framework PDFKit -framework Vision -o build/yard-check
+./build/yard-check
 
 echo "→ compiling…"
 rm -rf "$APP"

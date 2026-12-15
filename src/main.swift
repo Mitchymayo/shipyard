@@ -169,6 +169,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.toggle(under: button) { [weak self] in self?.rows() ?? [] }
     }
 
+    /// How many files without an offer fit on the screen under everything else. The panel does not
+    /// scroll, so a full list would push Quit off the bottom of a small screen. Sizes in points.
+    private var roomForOthers: Int {
+        guard let screen = statusItem.button?.window?.screen else { return 5 }
+        let offers = CGFloat(min(proposals.count, 4)) * 104 + (proposals.count > 4 ? 24 : 0)
+        let undo = yard.history.isEmpty ? 0 : 38 + CGFloat(min(yard.history.count, 5)) * 28
+        let rest: CGFloat = 260 // headers, notes, separators and the rows at the bottom
+        return max(0, Int((screen.visibleFrame.maxY - screen.frame.minY - rest - offers - undo) / 72))
+    }
+
     /// Everything the panel shows, read fresh each time it opens or reloads.
     private func rows() -> [GlassRow] {
         let inFolder = itemsInDownloads == 1 ? "1 item in Downloads" : "\(itemsInDownloads) items in Downloads"
@@ -197,7 +207,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if proposals.count > 4 { rows.append(.note("and \(proposals.count - 4) more")) }
 
+        // Everything else in the folder, so a file with no offer does not look overlooked.
         yard.pruneHistory()
+        let others = yard.others(than: proposals)
+        let shown = min(5, others.count, roomForOthers)
+        if !others.isEmpty {
+            if !proposals.isEmpty {
+                rows.append(.separator)
+                rows.append(.header("No suggestion"))
+            }
+            for item in others.prefix(shown) {
+                typealias Button = (title: String, run: () -> Void)
+                let show: Button = ("Show in Finder", { [weak self] in
+                    self?.panel.close()
+                    NSWorkspace.shared.activateFileViewerSelecting([item.file])
+                })
+                let trash: Button = ("Trash", { [weak self] in self?.sort { _ = try yard.trash(item) } })
+                var buttons = [show, trash]
+                if let folder = yard.home(for: item) {
+                    let keep: Button = ("Keep in \(folder.lastPathComponent)", { [weak self] in self?.sort { _ = try yard.keep(item) } })
+                    buttons = [keep, trash, show]
+                }
+                rows.append(.card(title: item.file.lastPathComponent, lines: [], buttons: buttons))
+            }
+            if others.count > shown {
+                rows.append(.action(title: "and \(others.count - shown) more in Downloads", run: { NSWorkspace.shared.open(yard.downloads) }))
+            }
+        }
+
         if !yard.history.isEmpty {
             rows.append(.separator)
             rows.append(.header("Recently sorted"))
@@ -272,6 +309,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         yard.skip(p)
         settle(p)
         rescan()
+    }
+
+    private func sort(_ how: () throws -> Void) {
+        attempt(how)
+        showCount()
+        panel.reload()
     }
 
     private func undo(_ move: Move) {
