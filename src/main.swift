@@ -166,10 +166,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         rows.append(.separator)
         rows.append(.action(title: "Scan Now", run: { [weak self] in self?.rescan() }))
+        rows.append(.action(title: "Empty Trash…", run: { [weak self] in self?.emptyTrash() }))
         rows.append(.action(title: "Launch at Login", checked: SMAppService.mainApp.status == .enabled,
                             run: { [weak self] in self?.toggleLogin() }))
         rows.append(.action(title: "Quit Shipyard", run: { NSApp.terminate(nil) }))
         return rows
+    }
+
+    /// Asks first, then has Finder empty the Trash. Emptying cannot be undone, and it also
+    /// removes any installers Shipyard moved there, so those leave the undo list.
+    private func emptyTrash() {
+        let ask = NSAlert()
+        ask.alertStyle = .warning
+        ask.messageText = "Empty the Trash?"
+        ask.informativeText = "Everything in the Trash is deleted for good, including files Shipyard moved there. This cannot be undone."
+        ask.addButton(withTitle: "Cancel")
+        ask.addButton(withTitle: "Empty Trash")
+        ask.buttons[1].hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard ask.runModal() == .alertSecondButtonReturn else { return }
+
+        var error: NSDictionary?
+        NSAppleScript(source: "tell application \"Finder\" to empty the trash")?.executeAndReturnError(&error)
+        if let error {
+            // -1743: the person said no when macOS asked whether Shipyard may control Finder.
+            let denied = (error[NSAppleScript.errorNumber] as? Int) == -1743
+            let failed = NSAlert()
+            failed.messageText = "The Trash was not emptied"
+            failed.informativeText = denied
+                ? "Shipyard needs permission to ask Finder. Allow it in System Settings, Privacy & Security, Automation."
+                : (error[NSAppleScript.errorMessage] as? String ?? "Finder did not say why.")
+            failed.runModal()
+        }
+        rescan()
     }
 
     private func attempt(_ what: () throws -> Void) {
