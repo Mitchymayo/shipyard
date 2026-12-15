@@ -1,0 +1,4 @@
+build/
+.DS_Store
+# Film sources and renders: large, and not needed to build the app.
+site/
