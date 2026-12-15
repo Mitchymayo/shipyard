@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePanel)
+        yard.pruneHistory()
         watcher = Watcher(folder: yard.downloads) { [weak self] in self?.rescan() }
         // A slow second look, in case the folder watcher misses something or could not start.
         fallback = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in self?.rescan() }
@@ -155,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if proposals.count > 4 { rows.append(.note("and \(proposals.count - 4) more")) }
 
+        yard.pruneHistory()
         if !yard.history.isEmpty {
             rows.append(.separator)
             rows.append(.header("Recently sorted"))

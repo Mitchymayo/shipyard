@@ -191,6 +191,16 @@ final class Yard {
         return to
     }
 
+    /// Drops moves that can no longer be undone because the file is gone: deleted, moved
+    /// away, or lost when the Trash was emptied. Something deleted for good never stays in
+    /// the list.
+    func pruneHistory() {
+        let live = history.filter { fm.fileExists(atPath: $0.to) }
+        guard live.count != history.count else { return }
+        history = live
+        save()
+    }
+
     /// Leaves the file alone and stops offering it, until the file changes.
     func skip(_ p: Proposal) {
         skipped.insert(p.key)

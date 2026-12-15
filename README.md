@@ -9,7 +9,7 @@ Written in Swift with AppKit. It builds with one shell script and does not need 
 - **Documents:** a PDF called `Invoice.pdf` is read, and Shipyard offers `2026-03-03 Amazon Invoice.pdf` in `~/Documents/Receipts and Invoices/2026`. The date and sender come from the document's own text. A file with a clear name keeps it and gets the date in front.
 - **Installers:** a `.dmg` or `.pkg` whose app is already in Applications gets an offer to move it to the Trash.
 - **One click each:** the menu lists every offer. Choose Rename and Move, Move to Trash, Skip or Show in Finder. A skipped file is not offered again unless it changes.
-- **Undo:** the last ten moves are in the menu. Undo puts the file back under its old name, including out of the Trash. If another file has taken that name since, it comes back as "name 2".
+- **Undo:** the last ten moves are in the menu. Undo puts the file back under its old name, including out of the Trash. If another file has taken that name since, it comes back as "name 2". A move leaves the list once its file is gone for good, for example after the Trash is emptied.
 - **Empty Trash:** one row in the panel empties the Trash through Finder. It asks first, because that cannot be undone. macOS asks once whether Shipyard may control Finder.
 - **Count in the menu bar:** the number next to the box icon is how many files are waiting.
 
