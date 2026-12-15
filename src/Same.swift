@@ -16,9 +16,17 @@ struct SameFiles {
     /// Contents already worked out, by file key, so a large file is only read once.
     var digests: [String: String] = [:]
 
+    /// Reading stops after this long, so huge files can never hold up the rest of a scan. What was
+    /// read is kept, and the next scan goes on from there.
+    var patience: TimeInterval = 30
+    private var deadline = Date.distantFuture
+
+    init() {}
+
     /// For each extra copy, by key, the file it is the same as. One copy of every set is never
     /// in the answer: the filed one, else the one that arrived first, else the shorter name.
     mutating func extras(in files: [File]) -> [String: File] {
+        deadline = Date().addingTimeInterval(patience)
         var out: [String: File] = [:]
         var used: Set<String> = []
         for (size, group) in Dictionary(grouping: files, by: \.size) where size > 0 && group.count > 1 {
@@ -53,6 +61,7 @@ struct SameFiles {
         var hash = SHA256()
         do {
             while try autoreleasepool(invoking: {
+                guard Date() < deadline else { throw CancellationError() }
                 guard let part = try handle.read(upToCount: 1 << 20), !part.isEmpty else { return false }
                 hash.update(data: part)
                 return true

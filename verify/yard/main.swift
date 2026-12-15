@@ -104,6 +104,26 @@ expect(again?.same?.deletingLastPathComponent().lastPathComponent, "Documents", 
 sorter.skip(again!)
 expect(sorter.scan().proposals.contains { $0.file.lastPathComponent == "notes.txt" }, false, "a skipped copy is not offered again")
 
+// Two copies of an installer, one from before its app was installed and one from after.
+let apps = dupes.appendingPathComponent("Apps")
+try! fm.createDirectory(at: apps.appendingPathComponent("Zoom.app"), withIntermediateDirectories: true)
+try! fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -200)], ofItemAtPath: apps.appendingPathComponent("Zoom.app").path)
+drop("Zoom.dmg", "installer", age: 300)
+drop("Zoom (1).dmg", "installer", age: 100)
+let installers = Yard(downloads: dl, documents: dupes.appendingPathComponent("Documents"), appFolders: [apps], stateFile: dupes.appendingPathComponent("state2/state.json"))
+expect(installers.scan().proposals.filter { $0.file.pathExtension == "dmg" }.map(\.file.lastPathComponent), ["Zoom.dmg"], "never both copies of an installer")
+
+// Out of time: no answer rather than a wrong one, and the next scan carries on.
+var hurried = SameFiles()
+hurried.patience = 0
+let pair = ["report (1).bin", "report (2).bin"].map { name -> SameFiles.File in
+    let url = dl.appendingPathComponent(name)
+    return SameFiles.File(url: url, key: Yard.key(for: url)!, size: 10, arrived: Date())
+}
+expect(hurried.extras(in: pair).count, 0, "no offer when there was no time to compare")
+hurried.patience = 30
+expect(hurried.extras(in: pair).count, 1, "found on the next scan")
+
 // Offers made by an older version, without the new fields, still load.
 let older = #"{"file":"file:///tmp/a.pdf","key":"k","app":"Zoom"}"#
 expect((try? JSONDecoder().decode(Proposal.self, from: Data(older.utf8)))?.app, "Zoom", "older offers still load")
@@ -112,7 +132,7 @@ expect((try? JSONDecoder().decode(Proposal.self, from: Data(older.utf8)))?.app, 
 func line(_ p: Proposal) -> String { Notch.offer(for: p).map { "\($0.text) [\($0.button)]" } ?? "-" }
 let paper = URL(fileURLWithPath: "/d/scan.pdf")
 expect(line(Proposal(file: paper, key: "k", name: "Invoice.pdf", folder: URL(fileURLWithPath: "/docs/Receipts and Invoices/2026"))),
-       "Invoice.pdf → Receipts and Invoices/2026 [File it]", "a document's line")
+       "Invoice → Receipts and Invoices [File it]", "a document's line")
 expect(line(Proposal(file: paper, key: "k", name: "Invoice.pdf")), "scan.pdf → Invoice.pdf [Rename]", "a rename's line")
 expect(line(Proposal(file: paper, key: "k", same: URL(fileURLWithPath: "/d/old.pdf"))), "scan.pdf is the same as old.pdf [Trash it]", "a copy's line")
 expect(line(Proposal(file: paper, key: "k", app: "Zoom")), "-", "installers are not shown at the notch")

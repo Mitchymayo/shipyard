@@ -41,8 +41,9 @@ final class Notch {
         if let same = p.same { return Offer(key: p.key, text: "\(file) is the same as \(same.lastPathComponent)", button: "Trash it") }
         guard let name = p.name else { return nil }
         guard let folder = p.folder else { return Offer(key: p.key, text: "\(file) → \(name)", button: "Rename") }
-        let place = folder.pathComponents.suffix(2).joined(separator: "/")
-        return Offer(key: p.key, text: "\(name) → \(place)", button: "File it")
+        // Short, so both fit on the line: no file ending, and the kind of document without its year.
+        let place = folder.deletingLastPathComponent().lastPathComponent
+        return Offer(key: p.key, text: "\((name as NSString).deletingPathExtension) → \(place)", button: "File it")
     }
 
     init(folder: URL, handle: @escaping (Request) -> Answer) {

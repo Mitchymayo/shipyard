@@ -210,6 +210,10 @@ final class Yard {
             if folder == nil && naming.name == file.lastPathComponent { continue }
             out.append(Proposal(file: file, key: key, name: naming.name, folder: folder))
         }
+        // A copy is not offered while the file it matches is itself on its way to the Trash, so two
+        // clicks can never remove both.
+        let leaving = Set(out.filter { $0.app != nil }.map(\.key))
+        copies.removeAll { leaving.contains($0.sameKey ?? "") }
         let before = known.count
         known = known.filter { seen.contains($0.key) }
         if learned || known.count != before, let data = try? JSONEncoder().encode(known) {
