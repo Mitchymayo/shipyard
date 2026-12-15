@@ -56,8 +56,9 @@ if arguments.contains("--scan") || arguments.contains("--accept-all") || argumen
     exit(0)
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
+    private let panel = GlassPanel(width: 340)
     private var proposals: [Proposal] = []
     private var watcher: Watcher?
     private var scanning = false
@@ -75,9 +76,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.imagePosition = .imageLeading
             if image == nil { button.title = "S" }
         }
-        let menu = NSMenu()
-        menu.delegate = self
-        statusItem.menu = menu
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(togglePanel)
         watcher = Watcher(folder: yard.downloads) { [weak self] in self?.rescan() }
         // A slow second look, in case the folder watcher misses something or could not start.
         fallback = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in self?.rescan() }
@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let result { self.proposals = result.proposals }
                 self.statusItem.button?.title = self.proposals.isEmpty ? "" : " \(self.proposals.count)"
                 self.statusItem.button?.setAccessibilityLabel("Shipyard, \(self.proposals.count) files to sort")
+                if self.panel.isOpen { self.panel.reload() }
                 if self.scanAgain { self.scanAgain = false; self.rescan() }
                 else if result?.settled == false { self.watcher?.soon(5) }
             }
@@ -122,75 +123,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return try? JSONDecoder().decode(Found.self, from: data)
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let header = NSMenuItem(title: proposals.isEmpty ? "Downloads is tidy" : "\(proposals.count) to sort in Downloads", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-        if watcher == nil { menu.addItem(note("Shipyard cannot see Downloads. Allow it in System Settings, Privacy.")) }
-        if scanFailed { menu.addItem(note("The last scan did not finish.")) }
+    @objc private func togglePanel() {
+        guard let button = statusItem.button else { return }
+        panel.toggle(under: button) { [weak self] in self?.rows() ?? [] }
+    }
 
-        for p in proposals.prefix(12) {
-            let item = NSMenuItem(title: p.file.lastPathComponent, action: nil, keyEquivalent: "")
-            let sub = NSMenu()
+    /// Everything the panel shows, read fresh each time it opens or reloads.
+    private func rows() -> [GlassRow] {
+        var rows: [GlassRow] = [.header(proposals.isEmpty ? "Downloads is tidy" : "\(proposals.count) to sort in Downloads")]
+        if watcher == nil { rows.append(.note("Shipyard cannot see Downloads. Allow it in System Settings, Privacy.")) }
+        if scanFailed { rows.append(.note("The last scan did not finish.")) }
+
+        for p in proposals.prefix(4) {
+            var lines: [String] = []
             var yes = "Rename"
             if let app = p.app {
-                sub.addItem(note("\(app) is already installed"))
+                lines.append("\(app) is already installed")
                 yes = "Move to Trash"
             } else {
-                sub.addItem(note("Rename to: \(p.name ?? "")"))
+                lines.append("Rename to: \(p.name ?? "")")
                 if let folder = p.folder {
-                    sub.addItem(note("Move to: \(folder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))"))
+                    lines.append("Move to: \(folder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))")
                     yes = "Rename and Move"
                 }
             }
-            sub.addItem(.separator())
-            sub.addItem(action(yes, #selector(accept(_:)), p.key))
-            sub.addItem(action("Skip", #selector(skip(_:)), p.key))
-            sub.addItem(action("Show in Finder", #selector(reveal(_:)), p.key))
-            item.submenu = sub
-            menu.addItem(item)
+            rows.append(.card(title: p.file.lastPathComponent, lines: lines, buttons: [
+                (yes, { [weak self] in self?.accept(p) }),
+                ("Skip", { [weak self] in self?.skip(p) }),
+                ("Show in Finder", { [weak self] in self?.panel.close(); NSWorkspace.shared.activateFileViewerSelecting([p.file]) }),
+            ]))
         }
-        if proposals.count > 12 { menu.addItem(note("and \(proposals.count - 12) more")) }
+        if proposals.count > 4 { rows.append(.note("and \(proposals.count - 4) more")) }
 
         if !yard.history.isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(note("Recently sorted"))
-            for move in yard.history.prefix(10) {
+            rows.append(.separator)
+            rows.append(.header("Recently sorted"))
+            for move in yard.history.prefix(5) {
                 let name = URL(fileURLWithPath: move.to).lastPathComponent
-                menu.addItem(action("Undo: \(name)", #selector(undo(_:)), move.to))
+                rows.append(.action(title: "Undo: \(name)", run: { [weak self] in self?.undo(move) }))
             }
         }
 
-        menu.addItem(.separator())
-        menu.addItem(action("Scan Now", #selector(scanNow), ""))
-        let login = action("Launch at Login", #selector(toggleLogin), "")
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(login)
-        menu.addItem(NSMenuItem(title: "Quit Shipyard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-    }
-
-    private func note(_ text: String) -> NSMenuItem {
-        let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        return item
-    }
-
-    /// `id` names the file the item is about, so a rescan while the menu is open can never
-    /// make a click land on a different file.
-    private func action(_ title: String, _ selector: Selector, _ id: String) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
-        item.target = self
-        item.representedObject = id
-        return item
-    }
-
-    private func proposal(_ sender: NSMenuItem) -> Proposal? {
-        proposals.first { $0.key == sender.representedObject as? String }
+        rows.append(.separator)
+        rows.append(.action(title: "Scan Now", run: { [weak self] in self?.rescan() }))
+        rows.append(.action(title: "Launch at Login", checked: SMAppService.mainApp.status == .enabled,
+                            run: { [weak self] in self?.toggleLogin() }))
+        rows.append(.action(title: "Quit Shipyard", run: { NSApp.terminate(nil) }))
+        return rows
     }
 
     private func attempt(_ what: () throws -> Void) {
         do { try what() } catch {
+            panel.close()
             let alert = NSAlert()
             alert.messageText = "Shipyard could not do that"
             alert.informativeText = error.localizedDescription
@@ -200,30 +184,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rescan()
     }
 
-    @objc private func accept(_ sender: NSMenuItem) {
-        guard let p = proposal(sender) else { return }
-        attempt { try yard.accept(p) }
+    /// The offer leaves the list at once, so the panel shows the result without waiting for the next scan.
+    private func settle(_ p: Proposal) {
+        proposals.removeAll { $0.key == p.key }
+        statusItem.button?.title = proposals.isEmpty ? "" : " \(proposals.count)"
+        panel.reload()
     }
 
-    @objc private func skip(_ sender: NSMenuItem) {
-        guard let p = proposal(sender) else { return }
+    private func accept(_ p: Proposal) {
+        attempt { try yard.accept(p) }
+        settle(p)
+    }
+
+    private func skip(_ p: Proposal) {
         yard.skip(p)
+        settle(p)
         rescan()
     }
 
-    @objc private func reveal(_ sender: NSMenuItem) {
-        guard let p = proposal(sender) else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([p.file])
-    }
-
-    @objc private func undo(_ sender: NSMenuItem) {
-        guard let move = yard.history.first(where: { $0.to == sender.representedObject as? String }) else { return }
+    private func undo(_ move: Move) {
         attempt { try yard.undo(move) }
     }
 
-    @objc private func scanNow() { rescan() }
-
-    @objc private func toggleLogin() {
+    private func toggleLogin() {
         attempt {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
             else { try SMAppService.mainApp.register() }

@@ -19,7 +19,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 swiftc -O -swift-version 5 \
-  src/Rules.swift src/Extract.swift src/Yard.swift src/Watcher.swift src/main.swift \
+  src/Rules.swift src/Extract.swift src/Yard.swift src/Watcher.swift src/GlassPanel.swift src/main.swift \
   -framework AppKit -framework PDFKit -framework Vision -framework ServiceManagement \
   -o "$BIN"
 
