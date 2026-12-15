@@ -27,6 +27,11 @@ final class GlassPanel: NSObject {
 
     private let window: Window
     private let content = Flipped()
+    /// The glass (or blur) itself. It sits inside a larger clear window, so the soft shadow
+    /// the glass casts has room to fade out. In a window the same size as the glass, that
+    /// shadow is cut off square and shows as a darker box around the rounded panel.
+    private var holder = NSView()
+    private let margin: CGFloat = 40
     private let width: CGFloat
     private var rows: () -> [GlassRow] = { [] }
     private weak var anchor: NSStatusBarButton?
@@ -62,7 +67,7 @@ final class GlassPanel: NSObject {
             glass.style = .regular
             glass.tintColor = NSColor(white: 0, alpha: 0.2)
             glass.contentView = content
-            window.contentView = glass
+            holder = glass
         } else {
             let blur = NSVisualEffectView()
             blur.material = .menu
@@ -72,8 +77,12 @@ final class GlassPanel: NSObject {
             blur.layer?.cornerRadius = 14
             blur.layer?.masksToBounds = true
             blur.addSubview(content)
-            window.contentView = blur
+            holder = blur
         }
+        let root = Backdrop()
+        root.onClick = { [weak self] in self?.close() }
+        root.addSubview(holder)
+        window.contentView = root
         window.onKey = { [weak self] event in self?.key(event) ?? false }
         NotificationCenter.default.addObserver(self, selector: #selector(lostKey), name: NSWindow.didResignKeyNotification,
                                                object: window)
@@ -139,16 +148,19 @@ final class GlassPanel: NSObject {
             y += view.frame.height
         }
         let height = y + pad
-        var frame = NSRect(x: 0, y: 0, width: width, height: height)
+        let m = margin
+        var frame = NSRect(x: 0, y: 0, width: width + m * 2, height: height + m * 2)
         if let button = anchor, let host = button.window {
             let icon = host.convertToScreen(button.convert(button.bounds, to: nil))
-            frame.origin = NSPoint(x: icon.midX - width / 2, y: icon.minY - height - 6)
+            var x = icon.midX - width / 2
             if let screen = host.screen?.visibleFrame {
-                frame.origin.x = min(max(frame.origin.x, screen.minX + 8), screen.maxX - width - 8)
+                x = min(max(x, screen.minX + 8), screen.maxX - width - 8)
             }
+            frame.origin = NSPoint(x: x - m, y: icon.minY - height - 6 - m)
         }
         window.setFrame(frame, display: true)
-        content.frame = window.contentView?.bounds ?? frame
+        holder.frame = NSRect(x: m, y: m, width: width, height: height)
+        content.frame = holder.bounds
     }
 
     /// Arrow keys move through the clickable lines, Return picks one, Escape closes.
@@ -167,6 +179,13 @@ final class GlassPanel: NSObject {
         }
         return true
     }
+}
+
+/// The clear area around the glass. A click there closes the panel.
+private final class Backdrop: NSView {
+    var onClick: (() -> Void)?
+    override func mouseDown(with event: NSEvent) { onClick?() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 private final class Flipped: NSView {
